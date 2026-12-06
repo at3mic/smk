@@ -58,7 +58,7 @@ const uint16_t keymaps[][MATRIX_ROWS][MATRIX_COLS] = {
         KC_NO,   _______, KC_UP,   _______, _______, _______, _______, _______, _______, _______, _______, KC_INS,  KC_DEL,  _______,
         KC_NO,   KC_LEFT, KC_DOWN, KC_RGHT, _______, _______, _______, _______, _______, _______, KC_HOME, KC_END,           _______,
         _______, RGB_SIDE_COLOR, KC_NO, _______, _______, _______, _______, KC_NO, KC_NO, KC_PGUP, KC_PGDN,              _______,
-        _______, WIN_LOCK, RGB_SIDE_MODE,         RGB_KC_COLOR,                       RGB_KC_MODE, _______, _______,         _______
+        _______, WIN_LOCK, KC_NO,                  RGB_KC_COLOR,                       KC_NO,   _______, _______,            _______
     ),
 };
 

@@ -19,8 +19,6 @@ enum custom_keycodes {
     WIN_LOCK = SAFE_RANGE,
     RGB_KC_COLOR,
     RGB_SIDE_COLOR,
-    RGB_KC_MODE,
-    RGB_SIDE_MODE,
     KB_SAFE_RANGE,
 };
 
