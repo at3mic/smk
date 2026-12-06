@@ -57,7 +57,7 @@ const uint16_t keymaps[][MATRIX_ROWS][MATRIX_COLS] = {
         KC_GRV,  KC_F1,   KC_F2,   KC_F3,   KC_F4,   KC_F5,   KC_F6,   KC_F7,   KC_F8,   KC_F9,   KC_F10,  KC_F11,  KC_F12,  KC_NO,
         KC_NO,   _______, KC_UP,   _______, _______, _______, _______, _______, _______, _______, _______, KC_INS,  KC_DEL,  _______,
         KC_NO,   KC_LEFT, KC_DOWN, KC_RGHT, _______, _______, _______, _______, _______, _______, KC_HOME, KC_END,           _______,
-        _______, RGB_SIDE_COLOR, KC_NO, _______, _______, _______, _______, KC_NO, KC_NO, KC_PGUP, KC_PGDN,              _______,
+        _______, RGB_SIDE_COLOR, RGB_KC_SPEED, _______, _______, _______, _______, RGB_SIDE_SPEED, RGB_BRIGHTNESS, KC_PGUP, KC_PGDN,              _______,
         _______, WIN_LOCK, RGB_SIDE_MODE,         RGB_KC_COLOR,                       RGB_KC_MODE, _______, _______,         _______
     ),
 };
@@ -65,8 +65,7 @@ const uint16_t keymaps[][MATRIX_ROWS][MATRIX_COLS] = {
 // clang-format on
 
 /*
- * The stock Fn layer also has RGB controls (Fn+Backspace toggles the
- * backlight, Fn+Alt/Space/M/comma/Z/X adjust it) and a factory reset on
- * Fn+Tab. Those are intentionally KC_NO above: this firmware does not drive
- * the RGB controller or the settings EEPROM yet.
+ * The stock Fn layer also has a backlight toggle (Fn+Backspace) and a factory
+ * reset (Fn+Tab); those are intentionally KC_NO. Colour, mode, speed and
+ * brightness controls are handled locally in kb.c.
  */

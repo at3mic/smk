@@ -10,11 +10,15 @@ void indicators_cycle_key_color(void);
 void indicators_cycle_side_color(void);
 void indicators_cycle_key_mode(void);
 void indicators_cycle_side_mode(void);
+void indicators_cycle_key_speed(void);
+void indicators_cycle_side_speed(void);
+void indicators_cycle_brightness(void);
 
 bool kb_process_record(uint16_t keycode, bool key_pressed)
 {
     if (keycode == RGB_KC_COLOR || keycode == RGB_SIDE_COLOR || keycode == RGB_KC_MODE ||
-        keycode == RGB_SIDE_MODE) {
+        keycode == RGB_SIDE_MODE || keycode == RGB_KC_SPEED || keycode == RGB_SIDE_SPEED ||
+        keycode == RGB_BRIGHTNESS) {
         if (key_pressed) {
             if (keycode == RGB_KC_COLOR) {
                 indicators_cycle_key_color();
@@ -22,8 +26,14 @@ bool kb_process_record(uint16_t keycode, bool key_pressed)
                 indicators_cycle_side_color();
             } else if (keycode == RGB_KC_MODE) {
                 indicators_cycle_key_mode();
-            } else {
+            } else if (keycode == RGB_SIDE_MODE) {
                 indicators_cycle_side_mode();
+            } else if (keycode == RGB_KC_SPEED) {
+                indicators_cycle_key_speed();
+            } else if (keycode == RGB_SIDE_SPEED) {
+                indicators_cycle_side_speed();
+            } else {
+                indicators_cycle_brightness();
             }
         }
         return false;

@@ -21,6 +21,9 @@ enum custom_keycodes {
     RGB_SIDE_COLOR,
     RGB_KC_MODE,
     RGB_SIDE_MODE,
+    RGB_KC_SPEED,
+    RGB_SIDE_SPEED,
+    RGB_BRIGHTNESS,
     KB_SAFE_RANGE,
 };
 

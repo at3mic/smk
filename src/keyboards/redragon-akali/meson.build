@@ -17,6 +17,7 @@ keyboards += {
             'default' : {
                 'dir' : kb_dir / 'layouts/default',
                 'src' : files(
+                    'layouts/default/badapple_data.c',
                     'layouts/default/indicators.c',
                     'layouts/default/layout.c',
                 ),

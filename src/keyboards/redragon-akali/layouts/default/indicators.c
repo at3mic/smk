@@ -1,8 +1,14 @@
 #include "indicators.h"
+#include "badapple_data.h"
 #include "kbdef.h"
 #include "gpio.h"
 #include "pwm.h"
+#include "settings.h"
+#include "tick.h"
 #include "user_matrix.h"
+#if DEBUG == 1
+#    include "debug.h"
+#endif
 
 // The stock LED matrix is the key matrix transposed: the 20 column lines are
 // the LED common sinks (one column at a time), and the 21 PWM channels are
@@ -25,6 +31,21 @@
 // interrupt.  The interrupt then only copies 21 duty values out of the
 // framebuffer, which is the same amount of work as a static colour build.
 static __xdata uint8_t led_fb[LED_COLS][LED_WORDS];
+
+// Crossfade support: when a mode or colour changes, copy the frame that is
+// currently on the LEDs aside and blend it out over the next 16 main-loop
+// frames.  This stays entirely in the main loop; the LED interrupt still only
+// sees the finished framebuffer.
+#define FADE_STEPS 16
+#define FADE_SHIFT 4
+
+static __xdata uint8_t led_prev[LED_COLS][LED_WORDS];
+static uint8_t fade_key;
+static uint8_t fade_side;
+#if DEBUG == 1
+static uint8_t fade_key_start;
+static uint8_t fade_side_start;
+#endif
 
 // 32-step hue wheel, 11.25 degrees per step.
 static __code const uint8_t wheel[32][3] = {
@@ -66,39 +87,204 @@ enum {
     LED_MODE_SUNSET,
     LED_MODE_NEON,
     LED_MODE_OCEAN,
+    LED_MODE_BAD_APPLE,
     LED_MODE_COUNT,
 };
 
-static uint8_t key_mode = LED_MODE_RAINBOW;
-static uint8_t side_mode = LED_MODE_OCEAN;
-static uint8_t key_color;
-static uint8_t side_color;
+// The side strip cycles the animated effects only; Bad Apple is a keycap mode.
+#define SIDE_MODE_COUNT LED_MODE_BAD_APPLE
+
+// The selected modes and colours live in the persistent settings record, so
+// they survive a power cycle.  The field names are shared with other boards.
+#define KEY_MODE        user_settings.led_effect
+#define KEY_COLOR       user_settings.led_color
+#define KEY_SPEED       user_settings.led_speed
+#define KEY_BRIGHTNESS  user_settings.led_brightness
+#define SIDE_MODE       user_settings.ul_effect
+#define SIDE_COLOR      user_settings.ul_color
+#define SIDE_SPEED      user_settings.ul_speed
+#define SIDE_BRIGHTNESS user_settings.ul_brightness
+
+#define LED_SPEED_MIN          1
+#define LED_SPEED_MAX          8
+#define LED_SPEED_DEFAULT      1
+#define LED_BRIGHTNESS_DEFAULT 255
+
+// brightness steps cycled by Fn+comma, brightest first
+static __code const uint8_t brightness_levels[] = {255, 192, 128, 64, 0};
+
 static uint8_t led_col;
 static uint8_t anim;
+static uint8_t key_phase;
+static uint8_t side_phase;
+static uint16_t ba_frame;
+static uint8_t ba_sub;
+static uint8_t ba_need;
 static volatile bool render_dirty;
+
+static void snapshot_key(void)
+{
+    for (uint8_t col = 0; col < LED_COLS; col++) {
+        for (uint8_t word = 0; word < 18; word++) {
+            led_prev[col][word] = led_fb[col][word];
+        }
+    }
+    fade_key = FADE_STEPS;
+#if DEBUG == 1
+    fade_key_start = anim;
+#endif
+}
+
+static void snapshot_side(void)
+{
+    for (uint8_t col = 0; col < LED_COLS; col++) {
+        for (uint8_t word = 18; word < LED_WORDS; word++) {
+            led_prev[col][word] = led_fb[col][word];
+        }
+    }
+    fade_side = FADE_STEPS;
+#if DEBUG == 1
+    fade_side_start = anim;
+#endif
+}
 
 void indicators_cycle_key_color(void)
 {
-    key_color = (uint8_t)((key_color + 1) & (PALETTE_SIZE - 1));
+    snapshot_key();
+    KEY_COLOR = (uint8_t)((KEY_COLOR + 1) & (PALETTE_SIZE - 1));
+    settings_mark_dirty();
     render_dirty = true;
 }
 
 void indicators_cycle_side_color(void)
 {
-    side_color = (uint8_t)((side_color + 1) & (PALETTE_SIZE - 1));
+    snapshot_side();
+    SIDE_COLOR = (uint8_t)((SIDE_COLOR + 1) & (PALETTE_SIZE - 1));
+    settings_mark_dirty();
     render_dirty = true;
 }
 
 void indicators_cycle_key_mode(void)
 {
-    key_mode = (uint8_t)((key_mode + 1) % LED_MODE_COUNT);
+    snapshot_key();
+    KEY_MODE = (uint8_t)((KEY_MODE + 1) % LED_MODE_COUNT);
+    if (KEY_MODE == LED_MODE_BAD_APPLE) {
+        ba_frame = 0;
+        ba_sub   = 0;
+        ba_need  = 1;
+    }
+    settings_mark_dirty();
     render_dirty = true;
 }
 
 void indicators_cycle_side_mode(void)
 {
-    side_mode = (uint8_t)((side_mode + 1) % LED_MODE_COUNT);
+    snapshot_side();
+    SIDE_MODE = (uint8_t)((SIDE_MODE + 1) % SIDE_MODE_COUNT);
+    settings_mark_dirty();
     render_dirty = true;
+}
+
+void indicators_cycle_key_speed(void)
+{
+    KEY_SPEED = KEY_SPEED >= LED_SPEED_MAX ? LED_SPEED_MIN : (uint8_t)(KEY_SPEED + 1);
+    settings_mark_dirty();
+}
+
+void indicators_cycle_side_speed(void)
+{
+    SIDE_SPEED = SIDE_SPEED >= LED_SPEED_MAX ? LED_SPEED_MIN : (uint8_t)(SIDE_SPEED + 1);
+    settings_mark_dirty();
+}
+
+void indicators_cycle_brightness(void)
+{
+    uint8_t level = 1;
+
+    for (uint8_t i = 0; i < sizeof(brightness_levels); i++) {
+        if (KEY_BRIGHTNESS == brightness_levels[i]) {
+            level = (uint8_t)((i + 1) % sizeof(brightness_levels));
+            break;
+        }
+    }
+
+    KEY_BRIGHTNESS  = brightness_levels[level];
+    SIDE_BRIGHTNESS = brightness_levels[level];
+    settings_mark_dirty();
+    render_dirty = true;
+}
+
+void indicators_apply_defaults(void)
+{
+    KEY_MODE            = LED_MODE_RAINBOW;
+    KEY_COLOR           = 0;
+    KEY_SPEED           = LED_SPEED_DEFAULT;
+    KEY_BRIGHTNESS      = LED_BRIGHTNESS_DEFAULT;
+    SIDE_MODE           = LED_MODE_OCEAN;
+    SIDE_COLOR          = 0;
+    SIDE_SPEED          = LED_SPEED_DEFAULT;
+    SIDE_BRIGHTNESS     = LED_BRIGHTNESS_DEFAULT;
+}
+
+void indicators_validate_settings(void)
+{
+    if (KEY_MODE >= LED_MODE_COUNT) {
+        KEY_MODE = LED_MODE_RAINBOW;
+    }
+    if (SIDE_MODE >= SIDE_MODE_COUNT) {
+        SIDE_MODE = LED_MODE_OCEAN;
+    }
+    if (KEY_COLOR >= PALETTE_SIZE) {
+        KEY_COLOR = 0;
+    }
+    if (SIDE_COLOR >= PALETTE_SIZE) {
+        SIDE_COLOR = 0;
+    }
+    if (KEY_SPEED < LED_SPEED_MIN || KEY_SPEED > LED_SPEED_MAX) {
+        KEY_SPEED = LED_SPEED_DEFAULT;
+    }
+    if (SIDE_SPEED < LED_SPEED_MIN || SIDE_SPEED > LED_SPEED_MAX) {
+        SIDE_SPEED = LED_SPEED_DEFAULT;
+    }
+}
+
+// SDCC widens every 8x8 product to a 16-bit __mulint call.  At 2 MIPS that
+// costs tens of milliseconds per fade frame, so the LED math takes the 8051
+// hardware multiplier directly; the operands go through IDATA scratch.
+static __data uint8_t mul_a;
+static __data uint8_t mul_b;
+
+static uint16_t mul8(void) __naked
+{
+    (void)mul_a;
+    (void)mul_b;
+    __asm
+        mov  a, _mul_a
+        mov  b, _mul_b
+        mul  ab
+        mov  dpl, a
+        mov  dph, b
+        ret
+    __endasm;
+}
+
+static uint8_t mix8(uint8_t a, uint8_t wa, uint8_t b, uint8_t wb, uint8_t shift)
+{
+    mul_a       = a;
+    mul_b       = wa;
+    uint16_t sum = mul8();
+    mul_a        = b;
+    mul_b        = wb;
+    sum += mul8();
+
+    return (uint8_t)(sum >> shift);
+}
+
+static uint8_t scale8(uint8_t value, uint8_t scale)
+{
+    mul_a = value;
+    mul_b = scale;
+    return (uint8_t)(mul8() >> 8);
 }
 
 static uint8_t lut_lerp(const __code uint8_t *lut, uint8_t pos)
@@ -108,7 +294,7 @@ static uint8_t lut_lerp(const __code uint8_t *lut, uint8_t pos)
     const uint8_t a    = lut[idx];
     const uint8_t b    = lut[(uint8_t)((idx + 1) & 31)];
 
-    return (uint8_t)(((uint16_t)a * (8 - frac) + (uint16_t)b * frac) >> 3);
+    return mix8(a, (uint8_t)(8 - frac), b, frac, 3);
 }
 
 // Smoothly blend between adjacent wheel entries.  pos is an 8-bit phase, so
@@ -122,12 +308,13 @@ static void wheel_lerp(uint8_t pos, uint8_t *r, uint8_t *g, uint8_t *b)
     const __code uint8_t *c0 = wheel[idx];
     const __code uint8_t *c1 = wheel[(uint8_t)((idx + 1) & 31)];
 
-    *r = (uint8_t)(((uint16_t)c0[0] * inv + (uint16_t)c1[0] * frac) >> 3);
-    *g = (uint8_t)(((uint16_t)c0[1] * inv + (uint16_t)c1[1] * frac) >> 3);
-    *b = (uint8_t)(((uint16_t)c0[2] * inv + (uint16_t)c1[2] * frac) >> 3);
+    *r = mix8(c0[0], inv, c1[0], frac, 3);
+    *g = mix8(c0[1], inv, c1[1], frac, 3);
+    *b = mix8(c0[2], inv, c1[2], frac, 3);
 }
 
-static void paint(uint8_t mode, uint8_t color, uint8_t col, __xdata uint8_t *dst, uint8_t count)
+static void paint(uint8_t mode, uint8_t color, uint8_t col, uint8_t phase, uint8_t brightness,
+                  __xdata uint8_t *dst, uint8_t count)
 {
     uint8_t scale = 255;
     uint8_t r     = 0;
@@ -146,30 +333,30 @@ static void paint(uint8_t mode, uint8_t color, uint8_t col, __xdata uint8_t *dst
         r     = palette[color][0];
         g     = palette[color][1];
         b     = palette[color][2];
-        scale = lut_lerp(breath_lut, anim);
+        scale = lut_lerp(breath_lut, phase);
         break;
 
     case LED_MODE_RAINBOW:
-        hue = (uint8_t)(anim + (uint16_t)col_hue[col] * 8u);
+        hue = (uint8_t)(phase + (uint16_t)col_hue[col] * 8u);
         wheel_lerp(hue, &r, &g, &b);
         break;
 
     case LED_MODE_SUNSET:
         // Magenta through red to orange, drifting slowly.
-        hue = (uint8_t)(27u * 8u + (anim >> 2) + (uint16_t)(col_hue[col] >> 2) * 8u);
+        hue = (uint8_t)(27u * 8u + (phase >> 2) + (uint16_t)(col_hue[col] >> 2) * 8u);
         wheel_lerp(hue, &r, &g, &b);
         break;
 
     case LED_MODE_NEON:
         // Alternating cyan and magenta, rotating together.
-        hue = (uint8_t)(16u * 8u + (anim >> 1) + ((col & 1) ? 8u * 8u : 0u));
+        hue = (uint8_t)(16u * 8u + (phase >> 1) + ((col & 1) ? 8u * 8u : 0u));
         wheel_lerp(hue, &r, &g, &b);
         break;
 
     case LED_MODE_OCEAN:
         // Teal to blue with a travelling brightness wave.
-        hue   = (uint8_t)(14u * 8u + (anim >> 3) + (uint16_t)(col_hue[col] >> 2) * 8u);
-        scale = lut_lerp(wave_lut, (uint8_t)(anim + (uint16_t)col * 32u));
+        hue   = (uint8_t)(14u * 8u + (phase >> 3) + (uint16_t)(col_hue[col] >> 2) * 8u);
+        scale = lut_lerp(wave_lut, (uint8_t)(phase + (uint16_t)col * 32u));
         wheel_lerp(hue, &r, &g, &b);
         break;
 
@@ -178,9 +365,15 @@ static void paint(uint8_t mode, uint8_t color, uint8_t col, __xdata uint8_t *dst
     }
 
     if (scale != 255) {
-        r = (uint8_t)(((uint16_t)r * scale) >> 8);
-        g = (uint8_t)(((uint16_t)g * scale) >> 8);
-        b = (uint8_t)(((uint16_t)b * scale) >> 8);
+        r = scale8(r, scale);
+        g = scale8(g, scale);
+        b = scale8(b, scale);
+    }
+
+    if (brightness != 255) {
+        r = scale8(r, brightness);
+        g = scale8(g, brightness);
+        b = scale8(b, brightness);
     }
 
     while (count >= 3) {
@@ -195,10 +388,90 @@ void indicators_init(void)
 {
     for (uint8_t col = 0; col < LED_COLS; col++) {
         for (uint8_t word = 0; word < LED_WORDS; word++) {
+            led_fb[col][word]   = 0;
+            led_prev[col][word] = 0;
+        }
+    }
+    fade_key     = 0;
+    fade_side    = 0;
+    key_phase    = 0;
+    side_phase   = 0;
+    ba_frame     = 0;
+    ba_sub       = 0;
+    ba_need      = 1;
+    render_dirty = false;
+}
+
+static __data uint8_t blend_keep;
+static __data uint8_t blend_fade;
+
+static uint8_t blend_byte(uint8_t a, uint8_t b)
+{
+    mul_a       = a;
+    mul_b       = blend_keep;
+    uint16_t sum = mul8();
+    mul_a        = b;
+    mul_b        = blend_fade;
+    sum += mul8();
+
+    return (uint8_t)((sum + (FADE_STEPS / 2)) >> FADE_SHIFT);
+}
+
+static void blend_key(uint8_t keep)
+{
+    blend_keep = keep;
+    blend_fade = fade_key;
+
+    for (uint8_t col = 0; col < LED_COLS; col++) {
+        __xdata uint8_t *dst = led_fb[col];
+        __xdata uint8_t *old = led_prev[col];
+
+        for (uint8_t word = 0; word < 18; word++) {
+            *dst = blend_byte(*dst, *old);
+            dst++;
+            old++;
+        }
+    }
+}
+
+static void blend_side(uint8_t keep)
+{
+    blend_keep = keep;
+    blend_fade = fade_side;
+
+    for (uint8_t col = 0; col < LED_COLS; col++) {
+        __xdata uint8_t *dst = led_fb[col] + 18;
+        __xdata uint8_t *old = led_prev[col] + 18;
+
+        for (uint8_t word = 18; word < LED_WORDS; word++) {
+            *dst = blend_byte(*dst, *old);
+            dst++;
+            old++;
+        }
+    }
+}
+
+static void render_badapple(void)
+{
+    const __code uint8_t *bits = &badapple_frames[(uint16_t)ba_frame * 8u];
+    const uint8_t level        = KEY_BRIGHTNESS;
+
+    for (uint8_t col = 0; col < LED_COLS; col++) {
+        for (uint8_t word = 0; word < 18; word++) {
             led_fb[col][word] = 0;
         }
     }
-    render_dirty = false;
+
+    for (uint8_t i = 0; i < BADAPPLE_KEYS; i++) {
+        if (bits[i >> 3] & (uint8_t)(1u << (i & 7))) {
+            uint8_t col  = badapple_key_col[i];
+            uint8_t word = badapple_key_word[i];
+
+            led_fb[col][word]     = level;
+            led_fb[col][word + 1] = level;
+            led_fb[col][word + 2] = level;
+        }
+    }
 }
 
 void indicators_render(void)
@@ -208,9 +481,54 @@ void indicators_render(void)
     }
     render_dirty = false;
 
+    if (KEY_MODE == LED_MODE_BAD_APPLE) {
+        // Redraw during a crossfade so the blend always sees the new frame.
+        if (ba_need || fade_key) {
+            render_badapple();
+            ba_need = 0;
+        }
+
+        // The main loop renders one full 20-column frame per pass, so hold
+        // each video frame for five passes to play at 20 fps.
+        if (++ba_sub >= 5) {
+            ba_sub = 0;
+            if (++ba_frame >= BADAPPLE_FRAME_COUNT) {
+                ba_frame = 0;
+            }
+            ba_need = 1;
+        }
+    } else {
+        key_phase = (uint8_t)(key_phase + KEY_SPEED);
+
+        for (uint8_t col = 0; col < LED_COLS; col++) {
+            paint(KEY_MODE, KEY_COLOR, col, key_phase, KEY_BRIGHTNESS, led_fb[col], 18);
+        }
+    }
+
+    side_phase = (uint8_t)(side_phase + SIDE_SPEED);
+
     for (uint8_t col = 0; col < LED_COLS; col++) {
-        paint(key_mode, key_color, col, led_fb[col], 18);
-        paint(side_mode, side_color, col, led_fb[col] + 18, 3);
+        paint(SIDE_MODE, SIDE_COLOR, col, side_phase, SIDE_BRIGHTNESS, led_fb[col] + 18, 3);
+    }
+
+    if (fade_key) {
+        blend_key((uint8_t)(FADE_STEPS - fade_key));
+        fade_key--;
+#if DEBUG == 1
+        if (!fade_key) {
+            dprintf("kfade %u\r\n", (uint8_t)(anim - fade_key_start));
+        }
+#endif
+    }
+
+    if (fade_side) {
+        blend_side((uint8_t)(FADE_STEPS - fade_side));
+        fade_side--;
+#if DEBUG == 1
+        if (!fade_side) {
+            dprintf("sfade %u\r\n", (uint8_t)(anim - fade_side_start));
+        }
+#endif
     }
 }
 
@@ -349,4 +667,18 @@ void indicators_pwm_disable(void)
     PWM31CON = 0;
     PWM32CON = 0;
     PWM33CON = 0;
+}
+
+// A settings erase runs with interrupts off; park the scan and columns across
+// it so the multiplexed frame cannot leave one column stuck on.
+void settings_save_pre(void)
+{
+    tick_pause();
+    indicators_pwm_disable();
+}
+
+void settings_save_post(void)
+{
+    indicators_pwm_enable();
+    tick_resume();
 }
