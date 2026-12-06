@@ -59,26 +59,18 @@ static __code const uint8_t wave_lut[32] = {
     32,  34,  40,  51,  65,  82,  101, 122, 143, 165, 186, 205, 222, 236, 247, 253,
 };
 
-// Flicker levels for the fire effect.
-static __code const uint8_t fire_lut[32] = {
-    255, 190, 230, 160, 245, 200, 175, 250, 215, 185, 240, 205, 165, 235, 195, 255,
-    180, 225, 155, 245, 210, 190, 250, 170, 230, 200, 160, 240, 185, 220, 255, 175,
-};
-
 enum {
     LED_MODE_SOLID = 0,
     LED_MODE_BREATHE,
     LED_MODE_RAINBOW,
-    LED_MODE_AURORA,
     LED_MODE_SUNSET,
     LED_MODE_NEON,
     LED_MODE_OCEAN,
-    LED_MODE_FIRE,
     LED_MODE_COUNT,
 };
 
 static uint8_t key_mode = LED_MODE_RAINBOW;
-static uint8_t side_mode = LED_MODE_AURORA;
+static uint8_t side_mode = LED_MODE_OCEAN;
 static uint8_t key_color;
 static uint8_t side_color;
 static uint8_t led_col;
@@ -162,13 +154,6 @@ static void paint(uint8_t mode, uint8_t color, uint8_t col, __xdata uint8_t *dst
         wheel_lerp(hue, &r, &g, &b);
         break;
 
-    case LED_MODE_AURORA:
-        // Blue to violet, drifting slowly, with a travelling brightness wave.
-        hue = (uint8_t)(18u * 8u + (anim >> 1) + (uint16_t)(col_hue[col] >> 2) * 8u);
-        wheel_lerp(hue, &r, &g, &b);
-        scale = lut_lerp(wave_lut, (uint8_t)(anim + (uint16_t)col * 24u));
-        break;
-
     case LED_MODE_SUNSET:
         // Magenta through red to orange, drifting slowly.
         hue = (uint8_t)(27u * 8u + (anim >> 2) + (uint16_t)(col_hue[col] >> 2) * 8u);
@@ -185,13 +170,6 @@ static void paint(uint8_t mode, uint8_t color, uint8_t col, __xdata uint8_t *dst
         // Teal to blue with a travelling brightness wave.
         hue   = (uint8_t)(14u * 8u + (anim >> 3) + (uint16_t)(col_hue[col] >> 2) * 8u);
         scale = lut_lerp(wave_lut, (uint8_t)(anim + (uint16_t)col * 32u));
-        wheel_lerp(hue, &r, &g, &b);
-        break;
-
-    case LED_MODE_FIRE:
-        // Red to yellow with per-column flicker.
-        hue   = (uint8_t)((anim >> 1) + (uint16_t)(col_hue[col] >> 2) * 8u);
-        scale = fire_lut[((anim >> 2) + col * 7) & 31];
         wheel_lerp(hue, &r, &g, &b);
         break;
 
