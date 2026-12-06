@@ -10,11 +10,13 @@ void usb_hw_deinit(void);
 void usb_hw_ep1_in_send(uint8_t *src, uint8_t len);
 void usb_hw_ep2_in_send(uint8_t *src, uint8_t len);
 
+bool usb_hw_ep1_in_free(void);
+bool usb_hw_ep2_in_free(void);
+
 void usb_hw_ep1_in_complete(void);
 void usb_hw_ep2_in_complete(void);
 
 #if DEBUG == 1
-bool usb_hw_ep2_in_free(void);
 void usb_hw_console_send(const __xdata uint8_t *data, uint8_t len);
 #endif
 

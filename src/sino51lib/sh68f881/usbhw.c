@@ -120,12 +120,17 @@ void usb_hw_ep2_in_complete(void)
     ep2_in_busy = 0;
 }
 
-#if DEBUG == 1
+bool usb_hw_ep1_in_free(void)
+{
+    return !ep1_in_busy;
+}
+
 bool usb_hw_ep2_in_free(void)
 {
     return !ep2_in_busy;
 }
 
+#if DEBUG == 1
 void usb_hw_console_send(const __xdata uint8_t *data, uint8_t len)
 {
     uint8_t saved_inscon = INSCON;

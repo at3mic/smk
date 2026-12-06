@@ -1,13 +1,10 @@
 #include "usbhw.h"
 #include "usb.h"
 #include "interrupts.h"
-#include "delay.h"
 #if DEBUG == 1
 #    include "report.h"
 #endif
 #include <stdint.h>
-
-#define EP_IN_DRAIN_TRIES 255
 
 static void set_ep1_in_buffer(uint8_t *src, uint8_t len)
 {
@@ -29,22 +26,14 @@ static void set_ep2_in_buffer(uint8_t *src, uint8_t len)
     }
 }
 
-static void ep1_in_drain(void)
+static bool ep1_in_free(void)
 {
-    uint8_t tries = 0;
-    while (tries < EP_IN_DRAIN_TRIES && (EP1CON & _IEP1RDY)) {
-        delay_us(40);
-        tries++;
-    }
+    return !(EP1CON & _IEP1RDY);
 }
 
-static void ep2_in_drain(void)
+static bool ep2_in_free(void)
 {
-    uint8_t tries = 0;
-    while (tries < EP_IN_DRAIN_TRIES && (EP2CON & _IEP2RDY)) {
-        delay_us(40);
-        tries++;
-    }
+    return !(EP2CON & _IEP2RDY);
 }
 
 void usb_hw_init(void)
@@ -63,9 +52,21 @@ void usb_hw_deinit(void)
     IEN1 &= ~_EUSB;                          // disable the USB interrupt
 }
 
+bool usb_hw_ep1_in_free(void)
+{
+    return ep1_in_free();
+}
+
+bool usb_hw_ep2_in_free(void)
+{
+    return ep2_in_free();
+}
+
 void usb_hw_ep1_in_send(uint8_t *src, uint8_t len)
 {
-    ep1_in_drain();
+    if (len > EP1_BUF_SIZE || !ep1_in_free()) {
+        return; // keep the pending report; the main loop retries
+    }
     set_ep1_in_buffer(src, len);
     SET_EP1_CNT(len);
     SET_EP1_IN_RDY;
@@ -73,7 +74,9 @@ void usb_hw_ep1_in_send(uint8_t *src, uint8_t len)
 
 void usb_hw_ep2_in_send(uint8_t *src, uint8_t len)
 {
-    ep2_in_drain();
+    if (len > EP2_BUF_SIZE || !ep2_in_free()) {
+        return; // keep the pending report; the main loop retries
+    }
     set_ep2_in_buffer(src, len);
     SET_EP2_CNT(len);
     SET_EP2_IN_RDY;
@@ -85,11 +88,6 @@ void usb_hw_ep1_in_complete(void) {}
 void usb_hw_ep2_in_complete(void) {}
 
 #if DEBUG == 1
-bool usb_hw_ep2_in_free(void)
-{
-    return !(EP2CON & _IEP2RDY);
-}
-
 void usb_hw_console_send(const __xdata uint8_t *data, uint8_t len)
 {
     EP2_IN_BUF[0] = REPORT_ID_CONSOLE;

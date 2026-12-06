@@ -12,7 +12,7 @@ Override targets with env vars SMK_UCSIM (simulator) and SMK_FIRMWARE (.hex).
 import unittest
 
 from sim import Sim
-from devices import Air60Sim
+from devices import BoardSim
 
 SIM = Sim()
 
@@ -30,7 +30,7 @@ class TestFullBoot(unittest.TestCase):
     whole init chain ran."""
 
     def test_boot_runs_full_init_to_main_loop(self):
-        kb = Air60Sim()
+        kb = BoardSim()
         try:
             kb.boot(usb=True)
             banner = kb.console_text()

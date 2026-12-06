@@ -17,7 +17,7 @@ from sim import (
     set_address, set_configuration, get_configuration, get_status_device,
     hid_set_idle, hid_get_idle, hid_set_protocol, hid_get_protocol,
 )
-from devices import Air60Sim
+from devices import BoardSim
 
 SIM = Sim()
 
@@ -43,7 +43,7 @@ class TestUsbInterrupt(unittest.TestCase):
     def test_vectoring_pushes_return_address(self):
         """Accepting the interrupt must push the 2-byte return address (SP +2).
         Driven over the interactive socket so each SP read is cleanly framed."""
-        kb = Air60Sim()
+        kb = BoardSim()
         try:
             kb.boot(usb=True)
             pre, post, stopped = kb.fire_usb_vector()
@@ -164,7 +164,7 @@ class TestKeyboardReport(unittest.TestCase):
     def test_6kro_report_carries_keycodes(self):
         """send_keyboard_report() must emit the pressed keycodes as an 8-byte EP1
         report (bytes 2..7 = keys; byte 0 = modifiers, sourced separately)."""
-        kb = Air60Sim()
+        kb = BoardSim()
         try:
             kb.boot(usb=True)
             kb.mark_usb_configured()
@@ -188,7 +188,7 @@ class TestKeyEvent(unittest.TestCase):
 
     def test_keypress_resolves_keycode_and_sends_report(self):
         # col 1, row 2 = KC_A (0x04) in the default keymap (row 2 is CAPS,A,S,D,...)
-        kb = Air60Sim()
+        kb = BoardSim()
         try:
             kb.boot(usb=True)
             kb.mark_usb_configured()
@@ -203,7 +203,7 @@ class TestKeyEvent(unittest.TestCase):
     def test_no_key_produces_no_events(self):
         # nothing pressed: the scan path still runs every loop, but with idle rows
         # held high test-side it must report no key (guards against phantom keys).
-        kb = Air60Sim()
+        kb = BoardSim()
         try:
             kb.boot(usb=True)
             reps = kb.scan_for_report(max_hits=80)  # no key staged -> expect none

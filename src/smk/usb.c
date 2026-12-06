@@ -381,6 +381,40 @@ static __bit            ep0_address_pending;
 static volatile uint16_t enum_quiet_ticks;
 static volatile bool     enum_seen;
 
+// One pending report per type. Keyboard state is absolute, so if the endpoint
+// is still busy when a newer state arrives, only the newest state needs to be
+// delivered. usb_task() retries until the host has collected it. This keeps a
+// dropped key-up report from leaving a key stuck down (and repeating) on the
+// host.
+static __xdata report_keyboard_t pending_keyboard_report;
+static bool                      pending_keyboard_report_valid;
+#ifdef NKRO_ENABLE
+static __xdata report_nkro_t pending_nkro_report;
+static bool                  pending_nkro_report_valid;
+#endif
+static __xdata report_extra_t pending_extra_report[2];
+static bool                   pending_extra_report_valid[2];
+
+static void usb_flush_pending_reports(void)
+{
+    if (pending_keyboard_report_valid && usb_hw_ep1_in_free()) {
+        usb_hw_ep1_in_send(pending_keyboard_report.raw, KEYBOARD_REPORT_SIZE);
+        pending_keyboard_report_valid = false;
+    }
+#ifdef NKRO_ENABLE
+    if (pending_nkro_report_valid && usb_hw_ep2_in_free()) {
+        usb_hw_ep2_in_send(pending_nkro_report.raw, NKRO_REPORT_SIZE);
+        pending_nkro_report_valid = false;
+    }
+#endif
+    for (uint8_t i = 0; i < 2; i++) {
+        if (pending_extra_report_valid[i] && usb_hw_ep2_in_free()) {
+            usb_hw_ep2_in_send(pending_extra_report[i].raw, EXTRA_REPORT_SIZE);
+            pending_extra_report_valid[i] = false;
+        }
+    }
+}
+
 static void usb_reset_state(void)
 {
     usb_device_state     = USB_DEVICE_STATE_DEFAULT;
@@ -394,8 +428,14 @@ static void usb_reset_state(void)
 #ifdef ISP_ENABLE
     ep0_isp_pending = 0;
 #endif
-    ep0_address_pending = 0;
-    ep0_stage           = EP0_STAGE_IDLE;
+    ep0_address_pending           = 0;
+    ep0_stage                     = EP0_STAGE_IDLE;
+    pending_keyboard_report_valid = false;
+#ifdef NKRO_ENABLE
+    pending_nkro_report_valid = false;
+#endif
+    pending_extra_report_valid[0] = false;
+    pending_extra_report_valid[1] = false;
 }
 
 void usb_init()
@@ -419,7 +459,9 @@ void usb_send_report(__xdata report_keyboard_t *report)
     if (!usb_is_configured()) {
         return;
     }
-    usb_hw_ep1_in_send(report->raw, KEYBOARD_REPORT_SIZE);
+    pending_keyboard_report       = *report;
+    pending_keyboard_report_valid = true;
+    usb_flush_pending_reports();
 }
 
 void usb_send_nkro(__xdata report_nkro_t *report)
@@ -427,7 +469,11 @@ void usb_send_nkro(__xdata report_nkro_t *report)
     if (!usb_is_configured()) {
         return;
     }
-    usb_hw_ep2_in_send(report->raw, NKRO_REPORT_SIZE);
+#ifdef NKRO_ENABLE
+    pending_nkro_report       = *report;
+    pending_nkro_report_valid = true;
+#endif
+    usb_flush_pending_reports();
 }
 
 void usb_send_extra(__xdata report_extra_t *report)
@@ -435,7 +481,10 @@ void usb_send_extra(__xdata report_extra_t *report)
     if (!usb_is_configured()) {
         return;
     }
-    usb_hw_ep2_in_send(report->raw, EXTRA_REPORT_SIZE);
+    const uint8_t index               = (report->report_id == REPORT_ID_SYSTEM) ? 0 : 1;
+    pending_extra_report[index]       = *report;
+    pending_extra_report_valid[index] = true;
+    usb_flush_pending_reports();
 }
 
 void usb_wait_for_enumeration(void)
@@ -469,6 +518,7 @@ void usb_task(void)
         isp_jump();
     }
 #endif
+    usb_flush_pending_reports();
 }
 
 #if DEBUG == 1
@@ -491,6 +541,18 @@ uint8_t usb_device_state_get_protocol()
 bool usb_is_configured(void)
 {
     return usb_device_state == USB_DEVICE_STATE_CONFIGURED;
+}
+
+// True once the host has sent at least one SETUP packet. A host that talks but
+// never configures us means the enumeration path is broken.
+bool usb_host_seen(void)
+{
+    bool seen;
+    __critical
+    {
+        seen = enum_seen;
+    }
+    return seen;
 }
 
 void usb_irq_dispatch(void)

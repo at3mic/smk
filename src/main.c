@@ -17,6 +17,10 @@
 #include "tick.h"
 #include "sleep.h"
 #include "diag.h"
+#include "kbdef.h"
+#ifdef ISP_ENABLE
+#    include "isp.h"
+#endif
 #ifdef DEBUG_SINK_UART
 #    include "uart.h"
 #endif
@@ -36,6 +40,13 @@ void init(void)
     user_init();
 
     matrix_init();
+#if defined(RECOVERY_ISP_FALLBACK) && defined(ISP_ENABLE)
+    // Hold any key while plugging in to force the stock ISP bootloader. This
+    // path does not depend on USB at all.
+    if (matrix_any_key_down()) {
+        isp_jump();
+    }
+#endif
     keyboard_init();
     usb_init();
     indicators_init();
@@ -84,6 +95,13 @@ void main(void)
 #endif
 
     usb_wait_for_enumeration();
+#if defined(RECOVERY_ISP_FALLBACK) && defined(ISP_ENABLE)
+    // A host drove the bus but never configured us: the new USB stack is not
+    // usable. Return to the stock bootloader while we still can.
+    if (usb_host_seen() && !usb_is_configured()) {
+        isp_jump();
+    }
+#endif
     indicators_start();
 
 #ifdef RF_ENABLED

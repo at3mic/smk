@@ -18,6 +18,7 @@ void usb_send_nkro(__xdata report_nkro_t *report);
 void usb_send_extra(__xdata report_extra_t *report);
 
 bool    usb_is_configured(void);
+bool    usb_host_seen(void);
 uint8_t usb_device_state_get_protocol(void);
 
 void usb_wait_for_enumeration(void);

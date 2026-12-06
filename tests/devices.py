@@ -24,17 +24,47 @@ import time
 from sim import find_firmware, find_sim, load_symbols
 from pathlib import Path
 
-# --- Air60 matrix wiring (src/keyboards/nuphy-air60/kbdef.h) ----------------
+# --- Board matrix wiring ----------------------------------------------------
 # P-register SFR addresses (src/sino51lib/sh68f90/sh68f90.h).
-P1, P2, P3, P5, P7 = 0x90, 0x98, 0xa0, 0x88, 0xf8
+P0, P1, P2, P3, P4, P5, P6, P7 = 0x80, 0x90, 0x98, 0xa0, 0xb0, 0x88, 0xc0, 0xf8
 
 # Columns are driven low one at a time; each pressed key shorts its column to
-# its row, so the row reads low while that column is driven.
-COL_PIN = {0: (P5, 0), 1: (P5, 1), 2: (P5, 2),
-           3: (P3, 5), 4: (P3, 4), 5: (P3, 3), 6: (P3, 2), 7: (P3, 1), 8: (P3, 0),
-           9: (P2, 5), 10: (P2, 4), 11: (P2, 3), 12: (P2, 2), 13: (P2, 1), 14: (P2, 0),
-           15: (P1, 5)}
-ROW_PIN = {0: (P7, 1), 1: (P7, 2), 2: (P7, 3), 3: (P5, 3), 4: (P5, 4)}
+# its row, so the row reads low while that column is driven. Rows are only on
+# P5/P7, the two ports whose external pin levels the uCsim model can stage.
+MATRIX_PROFILES = {
+    # src/keyboards/nuphy-air60/kbdef.h
+    "air60": {
+        "col_pin": {0: (P5, 0), 1: (P5, 1), 2: (P5, 2),
+                    3: (P3, 5), 4: (P3, 4), 5: (P3, 3), 6: (P3, 2),
+                    7: (P3, 1), 8: (P3, 0),
+                    9: (P2, 5), 10: (P2, 4), 11: (P2, 3), 12: (P2, 2),
+                    13: (P2, 1), 14: (P2, 0), 15: (P1, 5)},
+        "row_pin": {0: (P7, 1), 1: (P7, 2), 2: (P7, 3), 3: (P5, 3), 4: (P5, 4)},
+        "conn_mode": (P5, 5),  # P5.5: 1 = USB, 0 = RF
+        "kc_a": (1, 2),        # CAPS,A,S,D,... on matrix row 2
+    },
+    # src/keyboards/redragon-akali/kbdef.h
+    "redragon-akali": {
+        "col_pin": {0: (P6, 0), 1: (P6, 1), 2: (P6, 2), 3: (P6, 3),
+                    4: (P6, 4), 5: (P6, 5), 6: (P6, 6), 7: (P6, 7),
+                    8: (P5, 0), 9: (P5, 1), 10: (P5, 2), 11: (P5, 7),
+                    12: (P4, 0), 13: (P4, 2), 14: (P4, 3), 15: (P4, 5),
+                    16: (P4, 6), 17: (P7, 4), 18: (P0, 5), 19: (P0, 6)},
+        "row_pin": {0: (P7, 0), 1: (P7, 1), 2: (P7, 2), 3: (P7, 3),
+                    4: (P5, 3), 5: (P5, 4)},
+        "conn_mode": None,
+        "kc_a": (1, 3),        # CAPS,A,S,D,... on matrix row 3
+    },
+}
+
+
+def matrix_profile(firmware=None):
+    """Pick the board wiring for a firmware image by its target name."""
+    name = Path(firmware).name.lower() if firmware else ""
+    for key, profile in MATRIX_PROFILES.items():
+        if key in name:
+            return profile
+    return MATRIX_PROFILES["air60"]
 
 
 class UcsimSession:
@@ -205,15 +235,16 @@ class UcsimSession:
         return int(m[-1], 16) if m else None
 
 
-class Air60Sim(UcsimSession):
-    """A UcsimSession wired up as the Air60 board: the CONN_MODE switch and the
-    key matrix (KeyMatrix) are driven test-side, so the simulator stays a pure
-    SH68F90. Resolves the firmware addresses it needs from the SDCC `.map`."""
+class BoardSim(UcsimSession):
+    """A UcsimSession wired up as the target board: the matrix (KeyMatrix) and,
+    where the board has one, the CONN_MODE switch are driven test-side so the
+    simulator stays a pure SH68F90. The board wiring follows the firmware name.
+    Resolves the firmware addresses it needs from the SDCC `.map`."""
 
     def __init__(self, firmware=None, sim=None):
         super().__init__(firmware, sim)
         self.sym = load_symbols(Path(self.firmware).with_suffix(".map"))
-        self.matrix = KeyMatrix()
+        self.matrix = KeyMatrix(self.firmware)
         # Stack base = linker stack-start (__start__stack) minus 1 (SP reset),
         # matching the firmware's derived STACK_BASE so the high-water numbers
         # agree and don't drift as globals move SSEG. (__start__stack has no
@@ -386,13 +417,19 @@ class Air60Sim(UcsimSession):
 
 
 class KeyMatrix:
-    """The Air60 key matrix, emulated test-side. Holds the set of pressed
-    (col, row) keys and, whenever the firmware is reading the rows, drives the
-    external pin levels: each row idles high (pull-up) and is pulled low only if
-    a pressed key on the currently-scanned column shorts it there. Also presents
-    the CONN_MODE switch (P5.5: 1=USB, 0=RF) via `usb_mode`."""
+    """The target board's key matrix, emulated test-side. Holds the set of
+    pressed (col, row) keys and, whenever the firmware is reading the rows,
+    drives the external pin levels: each row idles high (pull-up) and is pulled
+    low only if a pressed key on the currently-scanned column shorts it there.
+    Also presents the Air60's CONN_MODE switch (P5.5: 1=USB, 0=RF) via
+    `usb_mode`; boards without that switch ignore it."""
 
-    def __init__(self):
+    def __init__(self, firmware=None):
+        self.profile = matrix_profile(firmware)
+        self.col_pin = self.profile["col_pin"]
+        self.row_pin = self.profile["row_pin"]
+        self.conn_mode = self.profile["conn_mode"]
+        self.kc_a = self.profile["kc_a"]
         self.pressed = set()
         self.usb_mode = True
 
@@ -406,7 +443,7 @@ class KeyMatrix:
         self.pressed.clear()
 
     def _col_driven_low(self, sess, col, port_cache):
-        sfr, bit = COL_PIN[col]
+        sfr, bit = self.col_pin[col]
         v = port_cache.get(sfr)
         if v is None:
             v = port_cache[sfr] = sess.get_sfr(sfr) or 0
@@ -421,17 +458,12 @@ class KeyMatrix:
         for (c, r) in self.pressed:
             if self._col_driven_low(sess, c, port_cache):
                 low_rows.add(r)
-        # P7 pin level: rows R0-R2 = bits 1-3 (rest float high)
-        p7 = 0xFF
-        for r in (0, 1, 2):
-            if r in low_rows:
-                p7 &= ~(1 << ROW_PIN[r][1])
-        sess.set_pin(P7, p7)
-        # P5 pin level: rows R3-R4 = bits 3-4; bit5 = CONN_MODE (1=USB, 0=RF)
-        p5 = 0xFF
-        if not self.usb_mode:
-            p5 &= ~0x20
-        for r in (3, 4):
-            if r in low_rows:
-                p5 &= ~(1 << ROW_PIN[r][1])
-        sess.set_pin(P5, p5)
+        levels = {P5: 0xFF, P7: 0xFF}
+        if self.conn_mode and not self.usb_mode:
+            sfr, bit = self.conn_mode
+            levels[sfr] &= ~(1 << bit)
+        for r in low_rows:
+            sfr, bit = self.row_pin[r]
+            levels[sfr] &= ~(1 << bit)
+        for sfr, level in levels.items():
+            sess.set_pin(sfr, level)

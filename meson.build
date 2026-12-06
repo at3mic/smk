@@ -482,10 +482,27 @@ foreach keyboard, board : keyboards
         endif
 
         flash_target_name = '@0@flash'.format(prefix)
+        flash_cmd = [sinowisp, 'write', '-d', keyboard, '--reboot', 'true', '--force', hex_smk.full_path()]  # TODO: try to remove the need for --force
+        if board.has_key('flash_platform')
+            # No sinowisp preset yet: name the platform and identity directly.
+            # Everything the preset would supply is the platform default.
+            flash_cmd = [
+                sinowisp,
+                'write',
+                '-p',
+                board['flash_platform'],
+                '--vendor_id',
+                options['vendor_id'],
+                '--product_id',
+                options['product_id'],
+                '--force',
+                hex_smk.full_path(),
+            ]
+        endif
         run_target(
             flash_target_name,
             # SMK's bootloader reboots on request on every board, including those whose stock one could not
-            command : [sinowisp, 'write', '-d', keyboard, '--reboot', 'true', '--force', hex_smk.full_path()],  # TODO: try to remove the need for --force
+            command : flash_cmd,
             depends : hex_smk,
         )
 
