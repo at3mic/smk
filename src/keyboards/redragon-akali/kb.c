@@ -8,15 +8,22 @@ static __bit gui_locked;
 
 void indicators_cycle_key_color(void);
 void indicators_cycle_side_color(void);
+void indicators_cycle_key_mode(void);
+void indicators_cycle_side_mode(void);
 
 bool kb_process_record(uint16_t keycode, bool key_pressed)
 {
-    if (keycode == RGB_KC_COLOR || keycode == RGB_SIDE_COLOR) {
+    if (keycode == RGB_KC_COLOR || keycode == RGB_SIDE_COLOR || keycode == RGB_KC_MODE ||
+        keycode == RGB_SIDE_MODE) {
         if (key_pressed) {
             if (keycode == RGB_KC_COLOR) {
                 indicators_cycle_key_color();
-            } else {
+            } else if (keycode == RGB_SIDE_COLOR) {
                 indicators_cycle_side_color();
+            } else if (keycode == RGB_KC_MODE) {
+                indicators_cycle_key_mode();
+            } else {
+                indicators_cycle_side_mode();
             }
         }
         return false;
