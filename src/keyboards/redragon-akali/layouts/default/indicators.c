@@ -1,5 +1,4 @@
 #include "indicators.h"
-#include "badapple_data.h"
 #include "kbdef.h"
 #include "gpio.h"
 #include "pwm.h"
@@ -24,6 +23,14 @@
 // 0x26 + index.  A zero colour becomes DUTY1 == DUTY2, which leaves the pin
 // at the inactive level.
 #define LED_WORD_DUTY(word, value) ((uint16_t)(0x26 + (word) + (uint16_t)(value) * 4u))
+
+// White balance.  The red and blue dies in these LEDs are brighter than the
+// green one, so mixing equal duties gives a pink/purple cast instead of white.
+// Trim the strong channels with per-channel gains; 255 leaves a channel alone.
+// These are the only three numbers to change if the white point needs a nudge.
+#define WB_R 200
+#define WB_G 255
+#define WB_B 190
 
 #define PALETTE_SIZE 8
 
@@ -87,12 +94,8 @@ enum {
     LED_MODE_SUNSET,
     LED_MODE_NEON,
     LED_MODE_OCEAN,
-    LED_MODE_BAD_APPLE,
     LED_MODE_COUNT,
 };
-
-// The side strip cycles the animated effects only; Bad Apple is a keycap mode.
-#define SIDE_MODE_COUNT LED_MODE_BAD_APPLE
 
 // The selected modes and colours live in the persistent settings record, so
 // they survive a power cycle.  The field names are shared with other boards.
@@ -117,9 +120,6 @@ static uint8_t led_col;
 static uint8_t anim;
 static uint8_t key_phase;
 static uint8_t side_phase;
-static uint16_t ba_frame;
-static uint8_t ba_sub;
-static uint8_t ba_need;
 static volatile bool render_dirty;
 
 static void snapshot_key(void)
@@ -168,11 +168,6 @@ void indicators_cycle_key_mode(void)
 {
     snapshot_key();
     KEY_MODE = (uint8_t)((KEY_MODE + 1) % LED_MODE_COUNT);
-    if (KEY_MODE == LED_MODE_BAD_APPLE) {
-        ba_frame = 0;
-        ba_sub   = 0;
-        ba_need  = 1;
-    }
     settings_mark_dirty();
     render_dirty = true;
 }
@@ -180,7 +175,7 @@ void indicators_cycle_key_mode(void)
 void indicators_cycle_side_mode(void)
 {
     snapshot_side();
-    SIDE_MODE = (uint8_t)((SIDE_MODE + 1) % SIDE_MODE_COUNT);
+    SIDE_MODE = (uint8_t)((SIDE_MODE + 1) % LED_MODE_COUNT);
     settings_mark_dirty();
     render_dirty = true;
 }
@@ -231,7 +226,7 @@ void indicators_validate_settings(void)
     if (KEY_MODE >= LED_MODE_COUNT) {
         KEY_MODE = LED_MODE_RAINBOW;
     }
-    if (SIDE_MODE >= SIDE_MODE_COUNT) {
+    if (SIDE_MODE >= LED_MODE_COUNT) {
         SIDE_MODE = LED_MODE_OCEAN;
     }
     if (KEY_COLOR >= PALETTE_SIZE) {
@@ -370,6 +365,18 @@ static void paint(uint8_t mode, uint8_t color, uint8_t col, uint8_t phase, uint8
         b = scale8(b, scale);
     }
 
+    // Apply the LED white balance before the brightness step so every colour
+    // and every brightness level keeps the same white point.
+#if WB_R != 255
+    r = scale8(r, WB_R);
+#endif
+#if WB_G != 255
+    g = scale8(g, WB_G);
+#endif
+#if WB_B != 255
+    b = scale8(b, WB_B);
+#endif
+
     if (brightness != 255) {
         r = scale8(r, brightness);
         g = scale8(g, brightness);
@@ -396,9 +403,6 @@ void indicators_init(void)
     fade_side    = 0;
     key_phase    = 0;
     side_phase   = 0;
-    ba_frame     = 0;
-    ba_sub       = 0;
-    ba_need      = 1;
     render_dirty = false;
 }
 
@@ -451,29 +455,6 @@ static void blend_side(uint8_t keep)
     }
 }
 
-static void render_badapple(void)
-{
-    const __code uint8_t *bits = &badapple_frames[(uint16_t)ba_frame * 8u];
-    const uint8_t level        = KEY_BRIGHTNESS;
-
-    for (uint8_t col = 0; col < LED_COLS; col++) {
-        for (uint8_t word = 0; word < 18; word++) {
-            led_fb[col][word] = 0;
-        }
-    }
-
-    for (uint8_t i = 0; i < BADAPPLE_KEYS; i++) {
-        if (bits[i >> 3] & (uint8_t)(1u << (i & 7))) {
-            uint8_t col  = badapple_key_col[i];
-            uint8_t word = badapple_key_word[i];
-
-            led_fb[col][word]     = level;
-            led_fb[col][word + 1] = level;
-            led_fb[col][word + 2] = level;
-        }
-    }
-}
-
 void indicators_render(void)
 {
     if (!render_dirty) {
@@ -481,33 +462,11 @@ void indicators_render(void)
     }
     render_dirty = false;
 
-    if (KEY_MODE == LED_MODE_BAD_APPLE) {
-        // Redraw during a crossfade so the blend always sees the new frame.
-        if (ba_need || fade_key) {
-            render_badapple();
-            ba_need = 0;
-        }
-
-        // The main loop renders one full 20-column frame per pass, so hold
-        // each video frame for five passes to play at 20 fps.
-        if (++ba_sub >= 5) {
-            ba_sub = 0;
-            if (++ba_frame >= BADAPPLE_FRAME_COUNT) {
-                ba_frame = 0;
-            }
-            ba_need = 1;
-        }
-    } else {
-        key_phase = (uint8_t)(key_phase + KEY_SPEED);
-
-        for (uint8_t col = 0; col < LED_COLS; col++) {
-            paint(KEY_MODE, KEY_COLOR, col, key_phase, KEY_BRIGHTNESS, led_fb[col], 18);
-        }
-    }
-
+    key_phase  = (uint8_t)(key_phase + KEY_SPEED);
     side_phase = (uint8_t)(side_phase + SIDE_SPEED);
 
     for (uint8_t col = 0; col < LED_COLS; col++) {
+        paint(KEY_MODE, KEY_COLOR, col, key_phase, KEY_BRIGHTNESS, led_fb[col], 18);
         paint(SIDE_MODE, SIDE_COLOR, col, side_phase, SIDE_BRIGHTNESS, led_fb[col] + 18, 3);
     }
 
